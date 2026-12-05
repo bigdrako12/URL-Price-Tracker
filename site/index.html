@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Price tracker</title>
+<style>
+:root{--ink:#16232b;--muted:#5d6b73;--paper:#f6f7f5;--side:#eceeea;--rule:#d9ddd8;--line:#0b6e6e;--target:#a86a10;--warn:#b4412c;--surface:#fff}
+@media (prefers-color-scheme:dark){:root{--ink:#e7ecea;--muted:#9aa8a6;--paper:#12191b;--side:#0e1415;--rule:#26302f;--line:#4cc2b6;--target:#e2a13b;--warn:#ef8a74;--surface:#192224}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 "Avenir Next","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:var(--line)}
+:focus-visible{outline:2px solid var(--line);outline-offset:2px}
+.app{display:grid;grid-template-columns:340px 1fr;min-height:100vh}
+aside{background:var(--side);border-right:1px solid var(--rule);display:flex;flex-direction:column}
+.brand{padding:22px 20px 14px}
+.brand h1{margin:0;font:600 19px/1.2 Charter,"Iowan Old Style",Georgia,serif}
+.brand p{margin:4px 0 0;color:var(--muted);font-size:13px}
+.row{display:grid;grid-template-columns:1fr auto;gap:0 12px;width:100%;text-align:left;padding:12px 20px;background:none;border:0;border-top:1px solid var(--rule);border-left:3px solid transparent}
+.row[aria-current=true]{background:var(--surface);border-left-color:var(--line)}
+.row:hover{background:var(--surface)}
+.nm{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.px{font-weight:600;text-align:right}
+.host,.st{color:var(--muted);font-size:13px}
+.st{text-align:right}
+.st.good{color:var(--line);font-weight:600}.st.bad{color:var(--warn);font-weight:600}
+.manage{margin-top:auto;padding:16px 20px;border-top:1px solid var(--rule);font-size:13px}
+main{padding:28px 32px 40px;min-width:0}
+main h2{margin:0;font:600 28px/1.2 Charter,"Iowan Old Style",Georgia,serif;max-width:32em}
+.sub{margin:6px 0 0;color:var(--muted);font-size:14px}
+.stats{display:flex;flex-wrap:wrap;gap:8px 36px;margin:22px 0 18px}
+.stats b{display:block;font:600 22px/1.2 Charter,"Iowan Old Style",Georgia,serif}
+.stats span{color:var(--muted);font-size:13px}
+.ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
+.win{padding:5px 12px;border:1px solid var(--rule);border-radius:999px;background:none}
+.win[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.ctl input{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--rule);border-radius:6px;padding:4px 8px}
+.note{color:var(--muted);font-size:13px;margin:0 0 8px}
+.alert{color:var(--warn);font-size:14px;margin:14px 0 0}
+#chart{position:relative}
+#chart svg{display:block;max-width:100%}
+.grid{stroke:var(--rule);stroke-width:1}
+.ax{fill:var(--muted);font-size:12px}
+.ln{fill:none;stroke:var(--line);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
+.area{fill:var(--line);opacity:.1}
+.dot{fill:var(--paper);stroke:var(--line);stroke-width:2}
+.tgt{stroke:var(--target);stroke-width:1.5;stroke-dasharray:6 4}
+.tl{fill:var(--target);font-size:12px;font-weight:600}
+.hv{stroke:var(--muted);stroke-width:1}
+.hc{fill:var(--line);stroke:var(--paper);stroke-width:2}
+#hit{touch-action:pan-y}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--paper);padding:6px 10px;border-radius:6px;font-size:13px;line-height:1.35;white-space:nowrap}
+.empty{color:var(--muted);padding:40px 0;max-width:36em}
+@media (max-width:820px){
+  .app{grid-template-columns:1fr}
+  aside{border-right:0;border-bottom:1px solid var(--rule)}
+  #list{display:flex;overflow-x:auto}
+  .row{min-width:230px;border-top:0;border-right:1px solid var(--rule);border-left:0;border-bottom:3px solid transparent}
+  .row[aria-current=true]{border-bottom-color:var(--line)}
+  .manage{display:none}
+  main{padding:20px 16px 32px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand"><h1>Price tracker</h1><p id="updated"></p></div>
+    <div id="list"></div>
+    <div class="manage" id="manage" hidden></div>
+  </aside>
+  <main id="main"><p class="empty">Loading…</p></main>
+</div>
+<script>
+(() => {
+const DAY = 864e5;
+const WINS = [['7D', 7], ['30D', 30], ['90D', 90], ['6M', 182], ['1Y', 365], ['All', 0]];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+let data = null, sel = null, win = '30D', cust = {from: '', to: ''};
+
+const fmt = (v, cur) => {
+  if (!cur) return v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  try { return new Intl.NumberFormat(undefined, {style: 'currency', currency: cur}).format(v); }
+  catch (e) { return v.toFixed(2) + ' ' + cur; }
+};
+const day = t => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+const ymd = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const pts = p => p.points.map(([t, v]) => ({t: Date.parse(t), v}));
+
+function repoUrl() {
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/);
+  if (!m) return null;
+  return 'https://github.com/' + m[1] + '/' + (location.pathname.split('/')[1] || m[1] + '.github.io');
+}
+
+function setHash() {
+  const h = new URLSearchParams({p: sel, w: win});
+  if (win === 'custom') { h.set('from', cust.from); h.set('to', cust.to); }
+  history.replaceState(null, '', '#' + h);
+}
+
+function range(p) {
+  const all = pts(p), now = Date.now();
+  const first = all.length ? all[0].t : now - DAY;
+  if (win === 'custom' && cust.from && cust.to) {
+    let a = new Date(cust.from + 'T00:00:00').getTime(), b = new Date(cust.to + 'T23:59:59').getTime();
+    if (a > b) [a, b] = [b, a];
+    return {from: a, to: b, clamped: false};
+  }
+  const days = (WINS.find(w => w[0] === win) || [0, 0])[1];
+  let from = days ? now - days * DAY : first, clamped = false;
+  if (from < first) { from = first; clamped = days > 0; }
+  const to = Math.max(now, all.length ? all[all.length - 1].t : now);
+  return {from: Math.min(from, to - DAY / 2), to, clamped};
+}
+
+function nice(lo, hi, n = 5) {
+  const step0 = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(step0))), r = step0 / mag;
+  const step = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag, out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.5; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+
+function chart(p, r) {
+  const el = $('chart'), W = Math.max(280, el.clientWidth), H = W < 520 ? 260 : 340;
+  const m = {l: 58, r: 14, t: 14, b: 28}, iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const d = pts(p).filter(x => x.t >= r.from && x.t <= r.to);
+  if (!d.length) { el.innerHTML = '<p class="empty">No readings in this range.</p>'; return; }
+  let lo = Math.min(...d.map(x => x.v)), hi = Math.max(...d.map(x => x.v));
+  const showT = p.below >= lo * 0.5 && p.below <= hi * 1.5;
+  if (showT) { lo = Math.min(lo, p.below); hi = Math.max(hi, p.below); }
+  if (hi === lo) { const pad = Math.abs(hi) * 0.05 || 1; lo -= pad; hi += pad; }
+  const padY = (hi - lo) * 0.08;
+  const ticks = nice(Math.max(0, lo - padY), hi + padY), y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const xp = (r.to - r.from) * 0.02, t0 = r.from - xp, t1 = r.to + xp;
+  const X = t => m.l + (t - t0) / (t1 - t0) * iw, Y = v => m.t + (1 - (v - y0) / (y1 - y0)) * ih;
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Price history for ${esc(p.name)}">`;
+  for (const v of ticks) s += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text class="ax" x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${v.toLocaleString(undefined, {maximumFractionDigits: 2})}</text>`;
+  const n = Math.max(2, Math.floor(iw / 110)), span = t1 - t0, long = span > 400 * DAY;
+  for (let i = 0; i <= n; i++) {
+    const t = t0 + span * i / n;
+    const lab = new Date(t).toLocaleDateString(undefined, long ? {month: 'short', year: '2-digit'} : {month: 'short', day: 'numeric'});
+    s += `<text class="ax" x="${X(t)}" y="${H - 8}" text-anchor="${i === 0 ? 'start' : i === n ? 'end' : 'middle'}">${lab}</text>`;
+  }
+  if (showT) s += `<line class="tgt" x1="${m.l}" x2="${W - m.r}" y1="${Y(p.below)}" y2="${Y(p.below)}"/><text class="tl" x="${W - m.r - 2}" y="${Y(p.below) - 6}" text-anchor="end">Target ${esc(fmt(p.below, p.currency))}</text>`;
+  const path = d.map((x, i) => (i ? 'L' : 'M') + X(x.t).toFixed(1) + ' ' + Y(x.v).toFixed(1)).join('');
+  s += `<path class="area" d="${path} L${X(d[d.length - 1].t).toFixed(1)} ${m.t + ih} L${X(d[0].t).toFixed(1)} ${m.t + ih}Z"/><path class="ln" d="${path}"/>`;
+  if (d.length <= 60) for (const x of d) s += `<circle class="dot" cx="${X(x.t)}" cy="${Y(x.v)}" r="3"/>`;
+  s += `<line id="hv" class="hv" y1="${m.t}" y2="${m.t + ih}" style="display:none"/><circle id="hc" class="hc" r="5" style="display:none"/><rect id="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/></svg><div id="tip" class="tip" hidden></div>`;
+  el.innerHTML = s;
+
+  const hit = $('hit'), hv = $('hv'), hc = $('hc'), tip = $('tip');
+  const move = e => {
+    const px = e.clientX - el.getBoundingClientRect().left;
+    let best = d[0];
+    for (const x of d) if (Math.abs(X(x.t) - px) < Math.abs(X(best.t) - px)) best = x;
+    const cx = X(best.t), cy = Y(best.v);
+    hv.setAttribute('x1', cx); hv.setAttribute('x2', cx); hc.setAttribute('cx', cx); hc.setAttribute('cy', cy);
+    hv.style.display = hc.style.display = '';
+    tip.hidden = false;
+    tip.innerHTML = '<b>' + esc(fmt(best.v, p.currency)) + '</b><br>' + day(best.t);
+    tip.style.left = Math.min(Math.max(cx - 45, 0), W - 110) + 'px';
+    tip.style.top = Math.max(cy - 58, 0) + 'px';
+  };
+  hit.addEventListener('pointermove', move);
+  hit.addEventListener('pointerdown', move);
+  hit.addEventListener('pointerleave', () => { hv.style.display = hc.style.display = 'none'; tip.hidden = true; });
+}
+
+function renderList() {
+  $('list').innerHTML = data.products.map(p => {
+    const a = pts(p), cur = a.length ? a[a.length - 1] : null, prev = a.length > 1 ? a[a.length - 2] : null;
+    let st = '', cls = '';
+    if (p.fail_count) { st = a.length ? 'Last check failed' : 'Can’t read page'; cls = 'bad'; }
+    else if (cur && cur.v <= p.below) { st = 'At or below target'; cls = 'good'; }
+    else if (cur && prev && cur.v !== prev.v) { const dl = cur.v - prev.v; st = (dl < 0 ? '▼ ' : '▲ ') + fmt(Math.abs(dl), p.currency); cls = dl < 0 ? 'good' : ''; }
+    return `<button class="row" data-id="${p.id}" aria-current="${p.id === sel}"><span class="nm">${esc(p.name)}</span><span class="px">${cur ? esc(fmt(cur.v, p.currency)) : '—'}</span><span class="host">${esc(p.host)}</span><span class="st ${cls}">${st}</span></button>`;
+  }).join('');
+}
+
+function render() {
+  renderList();
+  const main = $('main'), p = data.products.find(x => x.id === sel);
+  if (!p) { main.innerHTML = '<p class="empty">No products yet. On GitHub, open the Actions tab, choose “Check prices”, click Run workflow, and fill in a product URL and your target price.</p>'; return; }
+  const r = range(p), all = pts(p), d = all.filter(x => x.t >= r.from && x.t <= r.to), cur = all.length ? all[all.length - 1] : null;
+  const st = [];
+  if (cur) st.push(['Now', fmt(cur.v, p.currency), 'as of ' + day(cur.t)]);
+  if (d.length) {
+    const mn = d.reduce((a, b) => b.v < a.v ? b : a), mx = d.reduce((a, b) => b.v > a.v ? b : a);
+    st.push(['Lowest in range', fmt(mn.v, p.currency), day(mn.t)], ['Highest in range', fmt(mx.v, p.currency), day(mx.t)]);
+    if (d.length > 1) {
+      const ch = d[d.length - 1].v - d[0].v;
+      st.push(['Change over range', (ch > 0 ? '+' : ch < 0 ? '−' : '') + fmt(Math.abs(ch), p.currency), (Math.abs(ch / d[0].v) * 100).toFixed(1) + '%']);
+    }
+  }
+  const safe = /^https?:/i.test(p.url);
+  const span = all.length ? Math.max(1, Math.round((Date.now() - all[0].t) / DAY) + 1) : 0;
+  main.innerHTML = `<h2>${esc(p.name)}</h2>
+    <p class="sub">${esc(p.host)}${safe ? ` — <a href="${esc(p.url)}" target="_blank" rel="noopener">open product page</a>` : ''}. Alert at or below ${esc(fmt(p.below, p.currency))}.</p>
+    ${p.fail_count ? `<p class="alert">The last ${p.fail_count} check${p.fail_count > 1 ? 's' : ''} couldn’t read this page${p.last_error ? ': ' + esc(p.last_error) : ''}.</p>` : ''}
+    <div class="stats">${st.map(s => `<div><b>${esc(s[1])}</b><span>${esc(s[0])}, ${esc(s[2])}</span></div>`).join('')}</div>
+    <div class="ctl">${WINS.map(w => `<button class="win" data-w="${w[0]}" aria-pressed="${win === w[0]}">${w[0]}</button>`).join('')}
+      <button class="win" data-w="custom" aria-pressed="${win === 'custom'}">Custom</button>
+      ${win === 'custom' ? `<input type="date" id="from" value="${esc(cust.from)}" aria-label="From date"> to <input type="date" id="to" value="${esc(cust.to)}" aria-label="To date">` : ''}</div>
+    ${r.clamped ? `<p class="note">Only ${span} day${span > 1 ? 's' : ''} of history so far, so that’s what is shown.</p>` : ''}
+    <div id="chart"></div>`;
+  chart(p, r);
+}
+
+document.addEventListener('click', e => {
+  const row = e.target.closest('.row'), w = e.target.closest('.win');
+  if (row) { sel = +row.dataset.id; setHash(); render(); }
+  if (w) {
+    win = w.dataset.w;
+    if (win === 'custom' && !cust.from) { const r = range(data.products.find(x => x.id === sel)); cust = {from: ymd(r.from), to: ymd(Date.now())}; }
+    setHash(); render();
+  }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'from' || e.target.id === 'to') { cust[e.target.id] = e.target.value; setHash(); render(); }
+});
+let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => data && render(), 150); });
+
+fetch('data.json?' + Date.now())
+  .then(r => { if (!r.ok) throw new Error('missing'); return r.json(); })
+  .then(j => {
+    data = j;
+    $('updated').textContent = 'Updated ' + new Date(j.updated).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('w')) win = h.get('w');
+    if (win === 'custom') cust = {from: h.get('from') || '', to: h.get('to') || ''};
+    sel = j.products.some(x => x.id === +h.get('p')) ? +h.get('p') : (j.products[0] || {}).id;
+    const repo = repoUrl();
+    if (repo) { $('manage').hidden = false; $('manage').innerHTML = `<a href="${repo}/actions/workflows/check.yml">Add or remove products</a>`; }
+    render();
+  })
+  .catch(() => { $('main').innerHTML = '<p class="empty">No data yet. On GitHub, open the Actions tab, choose “Check prices” and click Run workflow. The first run publishes this page’s data.</p>'; });
+})();
+</script>
+</body>
+</html>
