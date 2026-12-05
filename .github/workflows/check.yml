@@ -1,0 +1,103 @@
+name: Check prices
+
+on:
+  schedule:
+    - cron: "0 13 * * *"   # once a day at 13:00 UTC (GitHub cron is always UTC); change the hour if you like
+  workflow_dispatch:       # the "Run workflow" button doubles as your add/remove form
+    inputs:
+      add_url:
+        description: "Add a product: page URL"
+        required: false
+      add_below:
+        description: "Add a product: notify me at or below this price"
+        required: false
+      add_name:
+        description: "Add a product: display name (optional)"
+        required: false
+      remove_id:
+        description: "Remove a product: its id number (see products.json)"
+        required: false
+      recheck_all:
+        description: "Re-check every product now, even if already checked today"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ["products.json", "site/**"]   # editing your list or the dashboard refreshes the site
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pricewatch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Add or remove a product
+        env:
+          ADD_URL: ${{ inputs.add_url }}
+          ADD_BELOW: ${{ inputs.add_below }}
+          ADD_NAME: ${{ inputs.add_name }}
+          REMOVE_ID: ${{ inputs.remove_id }}
+        run: |
+          if [ -n "$REMOVE_ID" ]; then python pricewatch.py remove "$REMOVE_ID"; fi
+          if [ -n "$ADD_URL" ]; then python pricewatch.py add "$ADD_URL" --below "$ADD_BELOW" --name "$ADD_NAME"; fi
+
+      - name: Check prices (once per product per day)
+        env:
+          FORCE: ${{ inputs.recheck_all && '--force' || '' }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python pricewatch.py run $FORCE
+
+      - name: Save history to the repo
+        run: |
+          git config user.name "pricewatch[bot]"
+          git config user.email "pricewatch@users.noreply.github.com"
+          git add products.json data/history.json
+          if git diff --cached --quiet; then
+            echo "Nothing new to save"
+          else
+            git commit -m "Price check $(date -u +%F)"
+            git push || (git pull --rebase && git push)
+          fi
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
